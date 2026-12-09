@@ -318,7 +318,7 @@
     return out.filter((_, j) => j % stride === 0);
   }
   let gradSeq = 0;
-  function drawChart(el, { dates, series, height = 230, onScrub }) {
+  function drawChart(el, { dates, series, height = 200, onScrub }) {
     const W = Math.max(240, Math.round(el.clientWidth));
     const H = height;
     const pl = 2, pr = 44, pt = 12, pb = 26;
@@ -699,7 +699,7 @@
         const values = valuesAt(rs, dates);
         const info = document.getElementById('acc-scrub');
         drawChart(el, {
-          dates, height: 180,
+          dates, height: 160,
           series: [{ label: '余额', values, color: t.cat.color, area: true, width: 2.4 }],
           onScrub: i => { info.textContent = i == null ? '' : `${fmtShort(dates[i])}  ¥${money(values[i])}`; },
         });
