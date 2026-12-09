@@ -1,7 +1,7 @@
 'use strict';
 (() => {
   /* =========================================================
-   * 资产簿：纯前端净资产记录。数据只存在本机浏览器 localStorage。
+   * 招财账本：纯前端净资产记录。数据只存在本机浏览器 localStorage。
    * ========================================================= */
   const STORE_KEY = 'zcb.data.v1';
   const UI_KEY = 'zcb.ui.v1';
@@ -1220,7 +1220,7 @@
     trendRange: el => { ui.trendRange = el.dataset.key; saveUI(); render(); },
     exportData: async () => {
       const json = JSON.stringify({ app: 'zichanbu', exportedAt: new Date().toISOString(), ...db }, null, 2);
-      const name = `资产簿备份-${today().replace(/-/g, '')}.json`;
+      const name = `招财账本备份-${today().replace(/-/g, '')}.json`;
       const file = new File([json], name, { type: 'application/json' });
       const mobile = /iPhone|iPad|Android/i.test(navigator.userAgent);
       if (mobile && navigator.canShare && navigator.canShare({ files: [file] })) {
