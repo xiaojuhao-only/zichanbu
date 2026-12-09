@@ -24,6 +24,7 @@
     upload: '<path d="M12 16V5M7 10l5-5 5 5M5 20h14"/>',
     trash: '<path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13"/>',
     sample: '<path d="M4 19h16M6 16l4-5 3 3 5-7"/>',
+    scan: '<path d="M4 8V6.5A2.5 2.5 0 0 1 6.5 4H8M16 4h1.5A2.5 2.5 0 0 1 20 6.5V8M20 16v1.5a2.5 2.5 0 0 1-2.5 2.5H16M8 20H6.5A2.5 2.5 0 0 1 4 17.5V16"/><path d="M8 9.5h5M8 12h8M8 14.5h6"/>',
     wallet: '<path d="M4.5 7.5A2.5 2.5 0 0 1 7 5h11v3"/><rect x="3.5" y="8" width="17" height="11" rx="2.5"/><circle cx="16" cy="13.5" r="1.2"/>',
     card: '<rect x="3" y="5.5" width="18" height="13" rx="2.5"/><path d="M3 10h18M7 15h4"/>',
     phone: '<rect x="6.5" y="3" width="11" height="18" rx="2.5"/><path d="M11 18h2"/>',
@@ -413,13 +414,16 @@
       case 'trend': html = pageTrend(); top = 'trend'; break;
       case 'more': html = pageMore(); top = 'more'; break;
       case 'add': html = pageAdd(); break;
+      case 'scan': html = pageScan(); break;
       case 'new': html = TYPES[p1] ? pageForm({ mode: 'new', typeKey: p1 }) : null; break;
       case 'edit': { const a = acc(p1); html = a ? pageForm({ mode: 'edit', account: a }) : null; break; }
       case 'account': { const a = acc(p1); html = a ? pageAccount(a) : null; break; }
       default: html = null;
     }
     if (html == null) { replace('/'); return; }
+    if (app.querySelector('.scan-row')) syncScanRows();
     app.innerHTML = html;
+    if (p0 === 'scan') refreshScanHints();
     renderTabbar(top);
     mountCharts();
   }
@@ -444,7 +448,10 @@
         <div class="hero-amount ${s.net < 0 && !hidden() ? 'neg' : ''}">${moneyHTML(s.net)}</div>
         ${has ? `<div class="hero-sub">资产 ${money(s.assets)}　负债 ${money(s.debts)}</div>` : ''}
       </div>
-      <button class="fab-add" data-act="go" data-to="/add" aria-label="添加账户">${icon('plus', 26)}</button>
+      <div class="hero-actions">
+        <button class="icon-btn" data-act="go" data-to="/scan" aria-label="截图导入">${icon('scan', 22)}</button>
+        <button class="fab-add" data-act="go" data-to="/add" aria-label="添加账户">${icon('plus', 26)}</button>
+      </div>
     </section>`;
     if (!has) return hero + emptyState();
 
@@ -483,8 +490,11 @@
         <circle cx="110" cy="22" r="13" fill="${CAT.recv.color}" opacity=".9"/>
         <path d="M6 104h120" stroke="#C9CED8" stroke-width="3" stroke-linecap="round"/>
       </svg>
-      <p>还没有账户<br>点右上角的 + 添加第一个账户</p>
-      <button class="btn-ghost" data-act="loadSample">载入示例数据看看效果</button>
+      <p>还没有账户<br>点右上角的 + 添加，或者上传其他 App 的资产截图</p>
+      <div class="empty-actions">
+        <button class="btn-ghost" data-act="go" data-to="/scan">从截图导入</button>
+        <button class="btn-ghost" data-act="loadSample">载入示例数据</button>
+      </div>
     </div>`;
   }
 
@@ -497,7 +507,8 @@
         ${open ? `<div class="type-list">${c.types.map(t => `<button class="type-row" data-act="go" data-to="/new/${t.key}"><span class="acc-icon">${icon(t.icon)}</span><span>${t.name}</span>${icon('chevRight', 18)}</button>`).join('')}</div>` : ''}
       </div>`;
     }).join('');
-    return topbar('添加账户') + `<div class="cat-list">${cats}</div>`;
+    const scanRow = `<button class="type-row scan-entry" data-act="go" data-to="/scan"><span class="acc-icon" style="--gc:#14171F">${icon('scan')}</span><span>从截图导入<small>上传其他 App 的资产截图，自动识别账户和余额</small></span>${icon('chevRight', 18)}</button>`;
+    return topbar('添加账户') + scanRow + `<div class="cat-list">${cats}</div>`;
   }
 
   /* ---------- 页面：新建 / 编辑账户表单 ---------- */
@@ -673,6 +684,421 @@
     toastTimer = setTimeout(() => t.classList.remove('show'), 1800);
   }
 
+  /* =========================================================
+   * 截图导入：在浏览器本地用 Tesseract 识别文字，截图不上传
+   * ========================================================= */
+  const TESS_SRC = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+  const freshScan = () => ({ status: 'idle', rows: [], kind: 'asset', date: today(), stage: '', prefix: '', pct: 0, error: '' });
+  ui.scan = freshScan();
+  let ocrWorker = null;
+  let ocrProgress = () => {};
+  const STAGE = {
+    'loading tesseract core': '下载识别引擎',
+    'initializing tesseract': '初始化识别引擎',
+    'initialized tesseract': '识别引擎已就绪',
+    'loading language traineddata': '下载中文识别模型',
+    'loading language traineddata (from cache)': '读取中文识别模型',
+    'loaded language traineddata': '中文模型已就绪',
+    'initializing api': '初始化',
+    'initialized api': '准备识别',
+    'recognizing text': '识别文字',
+  };
+
+  function loadScript(src) {
+    return new Promise((resolve, reject) => {
+      if (window.Tesseract) { resolve(); return; }
+      const s = document.createElement('script');
+      s.src = src; s.async = true;
+      s.onload = () => resolve();
+      s.onerror = () => { s.remove(); reject(new Error('识别组件下载失败，请检查网络后重试')); };
+      document.head.appendChild(s);
+    });
+  }
+  function getWorker() {
+    if (!ocrWorker) {
+      ocrWorker = (async () => {
+        await loadScript(TESS_SRC);
+        return window.Tesseract.createWorker('chi_sim', 1, { logger: m => ocrProgress(m) });
+      })();
+      ocrWorker.catch(() => { ocrWorker = null; });
+    }
+    return ocrWorker;
+  }
+  function loadImage(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('这张图片读不出来，换一张试试')); };
+      img.src = url;
+    });
+  }
+
+  /**
+   * 预处理成白底黑字：
+   * - 彩色卡片上的白字 → 黑字（大面积白色区域如白色卡片背景不算）
+   * - 浅色背景上的深色/灰色字 → 黑字
+   * - 其他（彩色背景、图标、插画）→ 白
+   */
+  function preprocess(img) {
+    const sw = img.naturalWidth, sh = img.naturalHeight;
+    const scale = Math.max(0.5, Math.min(2, 1000 / sw));
+    const w = Math.round(sw * scale), h = Math.round(sh * scale);
+    const cv = document.createElement('canvas');
+    cv.width = w; cv.height = h;
+    const ctx = cv.getContext('2d', { willReadFrequently: true });
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, w, h);
+    const im = ctx.getImageData(0, 0, w, h);
+    const p = im.data; const n = w * h;
+    const white = new Uint8Array(n), dark = new Uint8Array(n);
+    for (let i = 0, j = 0; i < n; i++, j += 4) {
+      const r = p[j], g = p[j + 1], b = p[j + 2];
+      const mn = Math.min(r, g, b), mx = Math.max(r, g, b);
+      if (mn >= 215 && mx - mn <= 40) white[i] = 1;
+      else if (mx - mn <= 50 && (r * 299 + g * 587 + b * 114) / 1000 < 165) dark[i] = 1;
+    }
+    // 白色像素的积分图，用来判断一个白点是「笔画」还是「大块白底」
+    const W1 = w + 1;
+    const I = new Uint32Array(W1 * (h + 1));
+    for (let y = 1; y <= h; y++) {
+      let row = 0;
+      for (let x = 1; x <= w; x++) {
+        row += white[(y - 1) * w + x - 1];
+        I[y * W1 + x] = I[(y - 1) * W1 + x] + row;
+      }
+    }
+    const R = Math.max(5, Math.round(w * 0.012));
+    for (let y = 0; y < h; y++) {
+      const y0 = Math.max(0, y - R), y1 = Math.min(h, y + R + 1);
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        let ink = dark[i];
+        if (white[i]) {
+          const x0 = Math.max(0, x - R), x1 = Math.min(w, x + R + 1);
+          const s = I[y1 * W1 + x1] - I[y0 * W1 + x1] - I[y1 * W1 + x0] + I[y0 * W1 + x0];
+          ink = s / ((x1 - x0) * (y1 - y0)) < 0.7 ? 1 : 0;
+        }
+        const v = ink ? 0 : 255; const j = i * 4;
+        p[j] = p[j + 1] = p[j + 2] = v; p[j + 3] = 255;
+      }
+    }
+    ctx.putImageData(im, 0, 0);
+    return cv;
+  }
+
+  const CJK = /[一-鿿]/;
+  const cjkCount = s => (s.match(/[一-鿿]/g) || []).length;
+  const AMT_TAIL = /^(.*?)([-+]?[\dOolI|]{1,3}(?:[,，][\dOolI|]{3})*(?:[.．][\dOo]{1,2})|[-+]?[\dOolI|]+[.．][\dOo]{1,2})$/;
+  const cleanNum = t => t.replace(/[Oo]/g, '0').replace(/[lI|]/g, '1').replace(/[，,]/g, '').replace(/[．]/g, '.');
+  const LABEL_BLACKLIST = /^(资产|负债|余额|金额|合计|总计|可用|元)$|净资产|总资产|总负债|总额/;
+
+  /** 把 OCR 的单词按行、按间距拼成片段，再配对「名称 + 金额」 */
+  function parseOCR(words) {
+    const ws = words
+      .map(w => ({ t: String(w.text || '').replace(/\s+/g, ''), x0: w.bbox.x0, x1: w.bbox.x1, y0: w.bbox.y0, y1: w.bbox.y1, c: w.confidence }))
+      .filter(w => w.t && w.y1 > w.y0);
+    ws.forEach(w => { w.cy = (w.y0 + w.y1) / 2; w.h = w.y1 - w.y0; });
+    ws.sort((a, b) => a.cy - b.cy);
+    const lines = [];
+    ws.forEach(w => {
+      const L = lines.find(l => Math.abs(l.cy - w.cy) < Math.max(Math.min(l.h, w.h) * 0.6, 4));
+      if (L) { L.items.push(w); L.h = Math.max(L.h, w.h); }
+      else lines.push({ cy: w.cy, h: w.h, items: [w] });
+    });
+    const segs = [];
+    lines.forEach(L => {
+      L.items.sort((a, b) => a.x0 - b.x0);
+      let cur = null;
+      L.items.forEach(w => {
+        if (cur && w.x0 - cur.x1 < Math.max(cur.h, w.h) * 0.6) {
+          cur.t += w.t; cur.x1 = Math.max(cur.x1, w.x1); cur.y0 = Math.min(cur.y0, w.y0); cur.y1 = Math.max(cur.y1, w.y1);
+          cur.c = Math.min(cur.c, w.c); cur.h = Math.max(cur.h, w.h);
+        } else { cur = { ...w }; segs.push(cur); }
+      });
+    });
+    segs.forEach(s => {
+      s.cy = (s.y0 + s.y1) / 2;
+      const m = s.t.match(AMT_TAIL);
+      if (m) {
+        const v = Number(cleanNum(m[2]));
+        if (Number.isFinite(v)) { s.amount = round2(v); s.inline = m[1].replace(/[^一-鿿A-Za-z0-9]/g, ''); }
+      }
+    });
+    const amts = segs.filter(s => s.amount != null);
+    const labels = segs.filter(s => s.amount == null && CJK.test(s.t));
+    // 去掉图标被误认成的前缀，如「人C微信钱包」→「微信钱包」
+    const cleanName = t => t.replace(/[^一-鿿A-Za-z0-9]/g, '').replace(/^[一-鿿]?[A-Za-z0-9]{1,3}(?=[一-鿿]{2})/, '');
+    const pickBest = cands => cands.sort((a, b) => cjkCount(b.t) - cjkCount(a.t))[0];
+    const out = [];
+    amts.forEach(A => {
+      let name = A.inline && cjkCount(A.inline) >= 2 ? A.inline : '';
+      let sub = '';
+      if (!name) {
+        const left = labels.filter(L => L.x1 <= A.x0 + A.h * 0.5 && L.cy >= A.cy - 2.4 * A.h && L.cy <= A.cy + 1.8 * A.h);
+        const upper = left.filter(L => L.cy <= A.cy + 0.35 * A.h);
+        if (upper.length) {
+          const nearest = Math.min(...upper.map(L => Math.abs(L.cy - A.cy)));
+          const nameSeg = pickBest(upper.filter(L => Math.abs(Math.abs(L.cy - A.cy) - nearest) < A.h * 0.5));
+          name = cleanName(nameSeg.t);
+          const below = left.filter(L => L.cy > nameSeg.cy + nameSeg.h * 0.5).sort((a, b) => a.cy - b.cy);
+          if (below.length) sub = cleanName(below[0].t);
+        } else {
+          // 名称在金额正上方（比如支付宝余额页）
+          const above = labels
+            .filter(L => L.y1 <= A.y0 + 2 && A.y0 - L.y1 < 3 * A.h && L.x0 < A.x1 && L.x1 > A.x0)
+            .sort((a, b) => b.y1 - a.y1);
+          if (above.length) name = cleanName(above[0].t);
+        }
+      }
+      if (cjkCount(name) < 2 || LABEL_BLACKLIST.test(name)) return;
+      out.push({ name: name.slice(0, 30), sub, amount: A.amount, conf: Math.round(A.c) });
+    });
+    return out;
+  }
+
+  /* ---------- 名称匹配 & 类型推断 ---------- */
+  const BANK_ALIAS = [['招行', '招商银行'], ['建行', '建设银行'], ['农行', '农业银行'], ['工行', '工商银行'], ['中行', '中国银行'], ['交行', '交通银行'],
+    ['邮储', '邮政储蓄银行'], ['浦发', '浦发银行'], ['民生', '民生银行'], ['兴业', '兴业银行'], ['中信', '中信银行'], ['光大', '光大银行'],
+    ['广发', '广发银行'], ['平安', '平安银行'], ['宁波', '宁波银行'], ['网商', '网商银行'], ['微众', '微众银行'], ['华夏', '华夏银行']];
+  function normName(s) {
+    let t = String(s).replace(/[\s·\-_()（）]/g, '').toLowerCase();
+    for (const [a, b] of BANK_ALIAS) { if (t.includes(a) && !t.includes(b)) { t = t.replace(a, b); break; } }
+    const stripped = t.replace(/(储蓄卡|借记卡|储值卡)?(余额|账户|钱包)?$/, '').replace(/(储蓄卡|借记卡)$/, '');
+    return stripped || t;
+  }
+  function similarity(a, b) {
+    if (!a || !b) return 0;
+    if (a === b) return 1;
+    if (a.length >= 2 && b.length >= 2 && (a.includes(b) || b.includes(a))) return 0.85;
+    const grams = s => { const m = new Map(); for (let i = 0; i < s.length - 1; i++) { const k = s.slice(i, i + 2); m.set(k, (m.get(k) || 0) + 1); } return m; };
+    const A = grams(a), B = grams(b);
+    let inter = 0, na = 0, nb = 0;
+    A.forEach(v => { na += v; }); B.forEach(v => { nb += v; });
+    A.forEach((v, k) => { inter += Math.min(v, B.get(k) || 0); });
+    return na + nb ? (2 * inter) / (na + nb) : 0;
+  }
+  function inferType(name, sub, kind) {
+    const s = name + (sub || '');
+    if (kind === 'debt') {
+      if (/信用卡/.test(s)) return 'credit';
+      if (/花呗|白条|借呗|微粒贷|金条|月付/.test(s)) return 'consumer';
+      if (/房贷/.test(s)) return 'mortgage';
+      if (/车贷/.test(s)) return 'carloan';
+      if (/借/.test(s)) return 'borrowed';
+      return 'debt_other';
+    }
+    if (/信用卡/.test(s)) return 'credit';
+    if (/花呗|白条|借呗/.test(s)) return 'consumer';
+    if (/余额宝|零钱通|理财/.test(s)) return 'wealth';
+    if (/微信|支付宝|钱包|网络账户|零钱/.test(s)) return 'epay';
+    if (/基金/.test(s)) return 'fund';
+    if (/证券|股票|财富|券商|富途|老虎|雪球/.test(s)) return 'stock';
+    if (/定期|大额存单/.test(s)) return 'term';
+    if (/押金/.test(s)) return 'depositpaid';
+    if (/借|欠/.test(name)) return 'lent';
+    if (/公积金/.test(s)) return 'liquid_other';
+    if (/银行|储蓄卡|借记卡/.test(s)) return 'debit';
+    if (/现金/.test(s)) return 'cash';
+    return 'liquid_other';
+  }
+  /** 给还没定去向的行找已有账户（每个账户最多匹配一行），找不到就建议新建 */
+  function assignMatches() {
+    const rows = ui.scan.rows;
+    const taken = new Set(rows.filter(r => r.action && r.action.startsWith('u:')).map(r => r.action.slice(2)));
+    const pairs = [];
+    rows.forEach((r, i) => {
+      if (r.action) return;
+      const rn = normName(r.name);
+      db.accounts.forEach(a => {
+        const sc = Math.max(similarity(rn, normName(a.name)), a.note ? similarity(rn, normName(a.note)) * 0.9 : 0);
+        if (sc >= 0.6) pairs.push({ i, id: a.id, sc });
+      });
+    });
+    pairs.sort((x, y) => y.sc - x.sc);
+    pairs.forEach(({ i, id }) => {
+      if (rows[i].action || taken.has(id)) return;
+      rows[i].action = 'u:' + id; taken.add(id);
+    });
+    rows.forEach(r => { if (!r.action) r.action = 'n:' + inferType(r.name, r.sub, ui.scan.kind); });
+  }
+
+  /**
+   * 第一遍用「稀疏文字」模式（PSM 11）：名称和金额高低错开时也能各自读对；
+   * 把握不大的金额再裁出来、只允许数字重读一遍。
+   */
+  async function recognizeShot(worker, cv) {
+    await worker.setParameters({ tessedit_pageseg_mode: '11', tessedit_char_whitelist: '' });
+    const { data } = await worker.recognize(cv);
+    const words = (data.words || []).map(w => ({ text: w.text, confidence: w.confidence, bbox: { ...w.bbox } }));
+    const weak = words.filter(w => /\d[.．]\d/.test(w.text) && /^[-+¥￥]?[\d,，.．OolI|]+$/.test(w.text) && w.confidence < 85);
+    if (!weak.length) return words;
+    try {
+      await worker.setParameters({ tessedit_pageseg_mode: '7', tessedit_char_whitelist: '0123456789.,-' });
+      for (const w of weak) {
+        const { x0, y0, x1, y1 } = w.bbox; const pad = Math.round((y1 - y0) * 0.35);
+        const c = document.createElement('canvas');
+        c.width = x1 - x0 + pad * 2; c.height = y1 - y0 + pad * 2;
+        const g = c.getContext('2d');
+        g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+        g.drawImage(cv, x0 - pad, y0 - pad, c.width, c.height, 0, 0, c.width, c.height);
+        const r = await worker.recognize(c);
+        const t = r.data.text.trim();
+        if (/^-?[\d,]+\.\d{1,2}$/.test(t) && r.data.confidence > w.confidence) { w.text = t; w.confidence = r.data.confidence; }
+      }
+    } finally {
+      await worker.setParameters({ tessedit_pageseg_mode: '11', tessedit_char_whitelist: '' });
+    }
+    return words;
+  }
+
+  if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) window.__zcbDebug = { preprocess, parseOCR, getWorker, recognizeShot };
+
+  async function runScan(files) {
+    const sc = ui.scan;
+    if (sc.status === 'working') return;
+    syncScanRows();
+    Object.assign(sc, { status: 'working', stage: '准备识别组件', prefix: '', pct: 0, error: '' });
+    if (curHash() === '/scan') render(); else push('/scan');
+    ocrProgress = m => {
+      sc.stage = sc.prefix + (STAGE[m.status] || m.status);
+      sc.pct = typeof m.progress === 'number' ? m.progress : 0;
+      paintProgress();
+    };
+    let found = 0;
+    try {
+      const worker = await getWorker();
+      for (let k = 0; k < files.length; k++) {
+        sc.prefix = files.length > 1 ? `第 ${k + 1}/${files.length} 张 · ` : '';
+        sc.stage = sc.prefix + '处理图片'; sc.pct = 0; paintProgress();
+        const cv = preprocess(await loadImage(files[k]));
+        const words = await recognizeShot(worker, cv);
+        parseOCR(words).forEach(f => {
+          found++;
+          const key = normName(f.name) + '|' + f.amount;
+          if (sc.rows.some(r => normName(r.name) + '|' + parseAmount(r.amountStr) === key)) return;
+          // 把握很低的（常见于页头的合计数字）默认不导入
+          sc.rows.push({ name: f.name, sub: f.sub, amountStr: f.amount.toFixed(2), conf: f.conf, action: f.conf < 50 ? 'skip' : null });
+        });
+      }
+      assignMatches();
+      if (!found) sc.error = '没认出账户和金额。请确认截图里能看到账户名称和对应金额，或者换一张更清晰的截图。';
+    } catch (e) {
+      sc.error = (e && e.message) || '识别失败，请重试';
+    }
+    sc.status = 'done'; sc.prefix = '';
+    if (curHash() === '/scan') render();
+  }
+  function paintProgress() {
+    const s = document.getElementById('scan-stage'); const b = document.getElementById('scan-bar');
+    if (s) s.textContent = ui.scan.stage + (ui.scan.pct > 0 && ui.scan.pct < 1 ? ` ${Math.round(ui.scan.pct * 100)}%` : '');
+    if (b) b.style.width = Math.round(ui.scan.pct * 100) + '%';
+  }
+  /** 把页面上的修改写回 ui.scan（重新渲染前调用） */
+  function syncScanRows() {
+    const sc = ui.scan;
+    app.querySelectorAll('.scan-row').forEach(el => {
+      const r = sc.rows[Number(el.dataset.i)]; if (!r) return;
+      r.name = el.querySelector('.sr-name').value;
+      r.amountStr = el.querySelector('.sr-amt').value;
+      r.action = el.querySelector('.sr-act').value;
+    });
+    const d = document.getElementById('scan-date');
+    if (d && d.value) sc.date = d.value;
+  }
+  function scanOptions(sel) {
+    let h = `<option value="skip"${sel === 'skip' ? ' selected' : ''}>不导入这一行</option>`;
+    if (db.accounts.length) {
+      h += `<optgroup label="更新已有账户">${db.accounts.map(a => `<option value="u:${a.id}"${sel === 'u:' + a.id ? ' selected' : ''}>更新 · ${esc(a.name)}</option>`).join('')}</optgroup>`;
+    }
+    CATS.forEach(c => {
+      h += `<optgroup label="新建 · ${c.name}">${c.types.map(t => `<option value="n:${t.key}"${sel === 'n:' + t.key ? ' selected' : ''}>新建 · ${c.name} / ${t.name}</option>`).join('')}</optgroup>`;
+    });
+    return h;
+  }
+  function scanRowHint(el) {
+    const r = ui.scan.rows[Number(el.dataset.i)]; if (!r) return;
+    const act = el.querySelector('.sr-act').value;
+    const amt = parseAmount(el.querySelector('.sr-amt').value);
+    const amtEl = el.querySelector('.sr-amt');
+    amtEl.classList.toggle('bad', !Number.isFinite(amt));
+    const parts = [];
+    if (!Number.isFinite(amt)) parts.push('<span class="warn">金额格式不对</span>');
+    else if (act !== 'skip' && r.conf < 75 && el.querySelector('.sr-amt').value === r.amountStr) parts.push('<span class="warn">金额识别把握不大，请核对</span>');
+    if (act === 'skip') parts.push(r.conf < 50 ? '识别把握很低，默认不导入' : '这一行不会导入');
+    else if (act.startsWith('u:')) {
+      const a = acc(act.slice(2)); const last = a && latestOf(a.id);
+      if (a) {
+        const old = last ? last.balance : 0;
+        const d = Number.isFinite(amt) ? round2(amt - old) : null;
+        parts.push(`原余额 ${money(old)}${d == null ? '' : d === 0 ? '，没有变化' : `，${d > 0 ? '+' : '-'}${hidden() ? '****' : nf2.format(Math.abs(d))}`}`);
+      }
+    } else if (act.startsWith('n:')) {
+      const t = TYPES[act.slice(2)];
+      if (t) parts.push(`新建账户，归入「${t.cat.name}」`);
+    }
+    if (r.sub) parts.push(`截图上写着：${esc(r.sub)}`);
+    el.querySelector('.sr-hint').innerHTML = parts.join(' · ');
+    el.classList.toggle('skipped', act === 'skip');
+  }
+  function scanSummary() {
+    const rows = [...app.querySelectorAll('.scan-row')];
+    let up = 0, nw = 0;
+    rows.forEach(el => { const v = el.querySelector('.sr-act').value; if (v.startsWith('u:')) up++; else if (v.startsWith('n:')) nw++; });
+    const s = document.getElementById('scan-sum');
+    if (s) s.textContent = `识别到 ${rows.length} 项：更新 ${up} 个已有账户，新建 ${nw} 个${rows.length - up - nw ? `，跳过 ${rows.length - up - nw} 个` : ''}`;
+    const b = document.getElementById('scan-import');
+    if (b) { b.textContent = up + nw ? `导入 ${up + nw} 项` : '没有要导入的项'; b.disabled = !(up + nw); }
+  }
+  function refreshScanHints() {
+    app.querySelectorAll('.scan-row').forEach(scanRowHint);
+    scanSummary();
+  }
+
+  function pageScan() {
+    const sc = ui.scan;
+    const head = topbar('截图导入', { back: '/' });
+    const picker = (label, cls) => `<label class="${cls} btn-file">${label}<input type="file" accept="image/*" multiple data-change="scanFiles" hidden></label>`;
+    const err = sc.error ? `<div class="scan-err">${esc(sc.error)}</div>` : '';
+    if (sc.status === 'working') {
+      return head + `<div class="card scan-progress">
+        <div class="sp-stage" id="scan-stage">${esc(sc.stage)}</div>
+        <div class="sp-bar"><i id="scan-bar" style="width:${Math.round(sc.pct * 100)}%"></i></div>
+        <p class="hint">第一次使用要下载识别模型（约 3 MB），之后会快很多。截图只在这台设备上识别，不会上传。</p>
+      </div>`;
+    }
+    if (!sc.rows.length) {
+      return head + `<div class="card scan-intro">
+        <div class="si-title">上传余额截图，自动识别账户和金额</div>
+        <ul>
+          <li>支持其他记账 App 的资产列表，以及银行、支付宝、微信的余额页</li>
+          <li>列表太长可以分几屏截，一次选多张</li>
+          <li>识别后自动匹配你已有的账户，确认后才会保存</li>
+        </ul>
+        <p class="hint" style="margin-left:0">截图只在这台设备上识别，不会上传。第一次使用要下载约 3 MB 的识别模型。</p>
+      </div>${err}${picker('选择截图', 'btn-primary')}`;
+    }
+    const rows = sc.rows.map((r, i) => `
+      <div class="scan-row" data-i="${i}">
+        <div class="sr-line">
+          <input class="sr-name" value="${esc(r.name)}" maxlength="30" autocomplete="off" aria-label="账户名称">
+          <input class="sr-amt" value="${esc(r.amountStr)}" inputmode="decimal" autocomplete="off" aria-label="金额">
+        </div>
+        <select class="sr-act" aria-label="导入方式">${scanOptions(r.action)}</select>
+        <div class="sr-hint"></div>
+      </div>`).join('');
+    return head + `
+      <div class="seg">${[['asset', '资产页截图'], ['debt', '负债页截图']].map(([k, l]) => `<button class="${sc.kind === k ? 'on' : ''}" data-act="scanKind" data-key="${k}">${l}</button>`).join('')}</div>
+      <div class="form-card" style="margin-top:14px"><label class="field"><span class="f-label">记录日期</span><input id="scan-date" type="date" value="${sc.date}" max="${today()}"></label></div>
+      ${err}
+      <div class="scan-sum" id="scan-sum"></div>
+      ${rows}
+      <p class="hint">名称和金额都可以直接改。认错的行选「不导入这一行」。</p>
+      <button class="btn-primary" id="scan-import" data-act="scanImport">导入</button>
+      ${picker('再加一张截图', 'btn-ghost btn-wide')}
+      <button class="btn-danger" data-act="scanReset">清空，重新开始</button>`;
+  }
+
   /* ---------- 示例数据 ---------- */
   function sampleDB() {
     let seed = 20261209;
@@ -824,6 +1250,53 @@
       toast('已载入示例数据');
       if (curHash() === '/') render(); else replace('/');
     },
+    scanFiles: el => {
+      const files = [...(el.files || [])];
+      el.value = '';
+      if (files.length) runScan(files);
+    },
+    scanKind: el => {
+      syncScanRows();
+      ui.scan.kind = el.dataset.key;
+      ui.scan.rows.forEach(r => { if (r.action && r.action.startsWith('n:')) r.action = 'n:' + inferType(r.name, r.sub, ui.scan.kind); });
+      render();
+    },
+    scanReset: () => {
+      if (ui.scan.rows.length && !confirm('清空这次识别的结果？')) return;
+      ui.scan = freshScan(); render();
+    },
+    scanImport: () => {
+      syncScanRows();
+      const sc = ui.scan;
+      if (!sc.date || sc.date > today()) { toast('记录日期不能晚于今天'); return; }
+      const items = sc.rows.filter(r => r.action && r.action !== 'skip');
+      if (!items.length) { toast('没有要导入的项'); return; }
+      const seen = new Set();
+      for (const r of items) {
+        if (!Number.isFinite(parseAmount(r.amountStr))) { toast(`「${r.name || '未命名'}」的金额格式不对`); return; }
+        if (r.action.startsWith('u:')) {
+          const id = r.action.slice(2);
+          if (!acc(id)) { toast('要更新的账户已经不存在了'); return; }
+          if (seen.has(id)) { toast(`有两行都要更新「${acc(id).name}」，请改掉一行`); return; }
+          seen.add(id);
+        }
+      }
+      let up = 0, nw = 0; const now = Date.now();
+      items.forEach((r, k) => {
+        const amt = parseAmount(r.amountStr);
+        if (r.action.startsWith('u:')) { upsertRecord(r.action.slice(2), sc.date, amt); up++; return; }
+        const t = TYPES[r.action.slice(2)]; if (!t) return;
+        const a = { id: uid(), type: t.key, name: r.name.trim().slice(0, 30) || t.name, note: '', include: true, currency: 'CNY', createdAt: now + k };
+        db.accounts.push(a);
+        upsertRecord(a.id, sc.date, amt);
+        ui.expanded.add(t.cat.key); nw++;
+      });
+      if (!saveDB()) return;
+      saveUI();
+      ui.scan = freshScan();
+      toast(`已导入：更新 ${up} 个，新建 ${nw} 个`);
+      backTo('/');
+    },
     clearAll: () => {
       if (!db.accounts.length) { toast('现在没有数据'); return; }
       if (!confirm(`清空全部 ${db.accounts.length} 个账户和 ${db.records.length} 条记录？清空后无法恢复。`)) return;
@@ -841,6 +1314,12 @@
     const fn = actions[el.dataset.act];
     if (fn) { e.preventDefault(); fn(el, e); }
   });
+  const onScanEdit = e => {
+    const row = e.target.closest && e.target.closest('.scan-row');
+    if (row) { scanRowHint(row); scanSummary(); }
+  };
+  document.addEventListener('input', onScanEdit);
+  document.addEventListener('change', onScanEdit);
   document.addEventListener('change', e => {
     const el = e.target.closest('[data-change]');
     if (!el) return;
