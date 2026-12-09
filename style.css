@@ -215,6 +215,45 @@ input, textarea { font: inherit; color: inherit; }
 .sr-hint { font-size: 12.5px; color: var(--muted); margin-top: 8px; line-height: 1.55; }
 .sr-hint .warn { color: #B26A00; }
 
+/* ---------- asset allocation ---------- */
+button.alloc { padding: 0; align-self: stretch; cursor: pointer; }
+.alloc-card { width: 100%; text-align: left; display: block; margin-top: 18px; }
+.alloc-card .card-title { align-items: center; }
+.alloc-card .card-title .ic { color: var(--muted); }
+.alloc-bar { display: flex; height: 14px; border-radius: 99px; overflow: hidden; margin-top: 14px; gap: 2px; background: var(--chip); }
+.alloc-bar span { display: block; min-width: 4px; }
+.alloc-legend { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 14px; font-size: 13px; color: var(--text-2); }
+.alloc-legend span { display: flex; align-items: center; gap: 6px; }
+.alloc-legend i { width: 10px; height: 10px; border-radius: 3px; display: block; }
+.alloc-legend b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.alloc-lead { color: var(--text-2); font-size: 14px; padding: 0 4px 14px; line-height: 1.7; font-variant-numeric: tabular-nums; }
+.alloc-lead b { color: var(--text); font-weight: 600; }
+.alloc-lead > span { white-space: nowrap; margin-right: 14px; display: inline-block; }
+.alloc-blocks {
+  display: flex; flex-direction: column; gap: 6px;
+  margin-left: -16px;
+  min-height: max(440px, calc(100vh - 230px));
+}
+.ab {
+  display: flex; flex-direction: column; justify-content: flex-start; align-items: flex-start;
+  position: relative;
+  min-height: 92px;
+  padding: 18px 52px 16px 20px;
+  border-radius: 0 26px 26px 0;
+  text-align: left;
+  overflow: hidden;
+}
+.ab > .ic { position: absolute; right: 18px; top: 22px; opacity: .7; }
+.ab-pct { font-size: 52px; font-weight: 600; letter-spacing: -1px; line-height: 1; font-variant-numeric: tabular-nums; }
+.ab-pct small { font-size: .55em; margin-left: 2px; }
+.ab-text { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; min-width: 0; max-width: 100%; }
+.ab-name { font-size: 18px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ab-sub { font-size: 13px; opacity: .8; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ab.sm { flex-direction: row; align-items: center; gap: 14px; min-height: 72px; padding-top: 12px; padding-bottom: 12px; }
+.ab.sm .ab-pct { font-size: 30px; min-width: 2.6em; }
+.ab.sm .ab-text { margin-top: 0; }
+.ab.sm > .ic { top: 50%; transform: translateY(-50%); }
+
 /* ---------- tab bar ---------- */
 .tabbar {
   position: fixed;

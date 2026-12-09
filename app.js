@@ -412,6 +412,7 @@
     switch (p0) {
       case undefined: html = pageHome(); top = 'home'; break;
       case 'trend': html = pageTrend(); top = 'trend'; break;
+      case 'alloc': html = pageAlloc(p1); break;
       case 'more': html = pageMore(); top = 'more'; break;
       case 'add': html = pageAdd(); break;
       case 'scan': html = pageScan(); break;
@@ -456,8 +457,8 @@
     if (!has) return hero + emptyState();
 
     const assetCats = CATS.filter(c => !c.liability && s.cats[c.key].total > 0);
-    const strip = `<div class="alloc" aria-hidden="true">${s.assets > 0
-      ? assetCats.map(c => `<span style="flex:${s.cats[c.key].total / s.assets};background:${c.color}"></span>`).join('') : ''}</div>`;
+    const strip = `<button class="alloc" data-act="go" data-to="/alloc" aria-label="查看资产分配比">${s.assets > 0
+      ? assetCats.map(c => `<span style="flex:${s.cats[c.key].total / s.assets};background:${c.color}"></span>`).join('') : ''}</button>`;
 
     const groups = CATS.filter(c => s.cats[c.key].items.length).map(c => {
       const g = s.cats[c.key];
@@ -579,7 +580,69 @@
         <div class="chart" data-chart="trend"></div>
       </div>
       ${chips}
-      <p class="hint">按住图表左右拖动，可以查看某一天的数值。</p>`;
+      <p class="hint">按住图表左右拖动，可以查看某一天的数值。</p>
+      ${allocCard()}`;
+  }
+
+  /* ---------- 页面：资产分配比 ---------- */
+  const fmtPct = p => (p >= 10 || p === 0 ? String(Math.round(p)) : p.toFixed(1));
+  /** 只算资产（不含负债），不计入净资产的账户和负数余额不参与 */
+  function allocData(catKey) {
+    const s = summary();
+    let items;
+    if (!catKey) {
+      items = CATS.filter(c => !c.liability).map(c => {
+        const n = s.cats[c.key].items.filter(x => x.a.include && x.bal > 0).length;
+        return { key: c.key, label: c.name, value: Math.max(0, round2(s.cats[c.key].total)), bg: c.color, fg: c.text, sub: `${n} 个账户`, to: '/alloc/' + c.key };
+      });
+    } else {
+      const c = CAT[catKey];
+      items = s.cats[catKey].items
+        .filter(x => x.a.include && x.bal > 0)
+        .sort((a, b) => b.bal - a.bal)
+        .map((x, i) => {
+          const mix = Math.max(45, 100 - i * 13);
+          const light = mix < 75;
+          return { key: x.a.id, label: x.a.name, value: x.bal, bg: `color-mix(in srgb, ${c.color} ${mix}%, #fff)`, fg: light ? '#14171F' : c.text, sub: x.t.name, to: '/account/' + x.a.id };
+        });
+    }
+    items = items.filter(it => it.value > 0).sort((a, b) => b.value - a.value);
+    const total = round2(items.reduce((t, it) => t + it.value, 0));
+    items.forEach(it => { it.pct = total > 0 ? (it.value / total) * 100 : 0; });
+    return { items, total, debts: s.debts, assets: s.assets };
+  }
+  function allocCard() {
+    const { items } = allocData();
+    if (!items.length) return '';
+    return `<button class="card alloc-card" data-act="go" data-to="/alloc">
+      <div class="card-title">资产分配比${icon('chevRight', 18)}</div>
+      <div class="alloc-bar">${items.map(it => `<span style="flex:${it.pct};background:${it.bg}"></span>`).join('')}</div>
+      <div class="alloc-legend">${items.map(it => `<span><i style="background:${it.bg}"></i>${it.label} <b>${fmtPct(it.pct)}%</b></span>`).join('')}</div>
+    </button>`;
+  }
+  function pageAlloc(catKey) {
+    const c = catKey ? CAT[catKey] : null;
+    if (catKey && (!c || c.liability)) return null;
+    const { items, total, debts, assets } = allocData(catKey);
+    const head = topbar(c ? c.name : '资产分配比', { back: c ? '/alloc' : '__back' });
+    const lead = c
+      ? `<div class="alloc-lead">${c.name}合计 <b>¥${money(total)}</b>，占总资产 <b>${assets > 0 ? fmtPct((total / assets) * 100) : 0}%</b></div>`
+      : `<div class="alloc-lead"><span>总资产 <b>¥${money(total)}</b></span>${debts > 0 ? `<span>负债 <b>¥${money(debts)}</b></span><span>负债率 <b>${assets > 0 ? fmtPct((debts / assets) * 100) + '%' : '—'}</b></span>` : ''}</div>`;
+    if (!items.length) {
+      return head + lead + `<div class="card"><div class="trend-empty">${c ? '这个分类下还没有余额大于 0 的账户' : '还没有余额大于 0 的资产账户'}</div></div>`;
+    }
+    const blocks = items.map(it => {
+      const small = it.pct < 14;
+      return `<button class="ab ${small ? 'sm' : ''}" data-act="go" data-to="${it.to}" style="flex-grow:${Math.max(it.pct, 1)};background:${it.bg};color:${it.fg}">
+        <span class="ab-pct">${fmtPct(it.pct)}<small>%</small></span>
+        <span class="ab-text"><span class="ab-name">${esc(it.label)}</span><span class="ab-sub">¥${money(it.value)} · ${esc(it.sub)}</span></span>
+        ${icon('chevRight', 20)}
+      </button>`;
+    }).join('');
+    const note = c
+      ? '点一块可以查看这个账户的详情。'
+      : '只计算资产，不含负债；关闭了「计入净资产」的账户和余额为负的账户不参与。点一块可以看这个分类里各账户的占比。';
+    return head + lead + `<div class="alloc-blocks">${blocks}</div><p class="hint">${note}</p>`;
   }
   function changeLine(se, from, to) {
     const d = round2(to - from);
@@ -1139,7 +1202,11 @@
   const actions = {
     go: el => push(el.dataset.to),
     tab: el => replace(el.dataset.to),
-    back: el => backTo(el.dataset.to || '/'),
+    back: el => {
+      // __back：回到上一页（从首页或趋势页进来都能正确返回）
+      if (el.dataset.to === '__back') { if (nav.stack.length > 1) history.back(); else replace('/'); return; }
+      backTo(el.dataset.to || '/');
+    },
     toggleHide: () => { db.settings.hide = !db.settings.hide; saveDB(); render(); },
     toggleGroup: el => {
       const k = el.dataset.key;
