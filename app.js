@@ -799,6 +799,13 @@
       .map(w => ({ t: String(w.text || '').replace(/\s+/g, ''), x0: w.bbox.x0, x1: w.bbox.x1, y0: w.bbox.y0, y1: w.bbox.y1, c: w.confidence }))
       .filter(w => w.t && w.y1 > w.y0);
     ws.forEach(w => { w.cy = (w.y0 + w.y1) / 2; w.h = w.y1 - w.y0; });
+    // 图标常被误认成一两个字：比正常文字高很多、把握又低的，丢掉
+    const hs = ws.map(w => w.h).sort((a, b) => a - b);
+    const medH = hs.length ? hs[Math.floor(hs.length / 2)] : 0;
+    for (let k = ws.length - 1; k >= 0; k--) {
+      const w = ws[k];
+      if (w.h > medH * 1.8 && w.t.length <= 2 && w.c < 60) ws.splice(k, 1);
+    }
     ws.sort((a, b) => a.cy - b.cy);
     const lines = [];
     ws.forEach(w => {
